@@ -14,7 +14,7 @@ from databricks.sdk import WorkspaceClient
 from databricks_langchain import ChatDatabricks, DatabricksMCPServer, DatabricksMultiServerMCPClient
 from langchain.agents import create_agent
 from langchain.agents.middleware import wrap_model_call
-from langchain_core.messages import AIMessage, HumanMessage, convert_to_messages, convert_to_openai_messages
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage, convert_to_messages, convert_to_openai_messages
 
 from eval_suite import EVAL_SET, score
 
@@ -108,12 +108,17 @@ def run_eval_suite(runs: int) -> pd.DataFrame:
                 res = asyncio.run(run_agent([{"role": "user", "content": case["question"]}]))
                 answer = extract_text(res["messages"][-1].content)
                 calls = [tc["name"] for m in res["messages"] if isinstance(m, AIMessage) for tc in (m.tool_calls or [])]
+                # Evidence the agent actually saw: every tool result, for the groundedness judge (P1 Part 7b).
+                tool_results = "\n---\n".join(
+                    f"[{m.name}] " + (m.content if isinstance(m.content, str) else extract_text(m.content) or str(m.content))
+                    for m in res["messages"] if isinstance(m, ToolMessage))[:12000]
                 passed, reason = score(case, answer, calls)
             except Exception as e:  # a crash is a failed run, not a crashed eval
-                answer, calls, passed, reason = "", [], False, f"error: {type(e).__name__}"
+                answer, calls, tool_results, passed, reason = "", [], "", False, f"error: {type(e).__name__}"
             rows.append({"case": case["id"], "category": case["category"], "run": r, "passed": passed,
                          "reason": reason, "tool_calls": len(calls), "tools": " > ".join(calls),
-                         "latency_s": round(time.time() - t0, 1), "answer_preview": answer[:200]})
+                         "latency_s": round(time.time() - t0, 1), "answer_preview": answer[:200],
+                         "question": case["question"], "answer": answer, "tool_results": tool_results})
             bar.progress(len(rows) / total, text=f"{len(rows)}/{total} runs")
     bar.empty()
     return pd.DataFrame(rows)
