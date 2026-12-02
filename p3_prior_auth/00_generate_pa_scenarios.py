@@ -1,6 +1,10 @@
 # Databricks notebook source
+# /// script
+# [tool.databricks.environment]
+# environment_version = "6"
+# ///
 # MAGIC %md
-# MAGIC # P3 v2 · Step 1 — Prior-auth scenario data with criterion-level ground truth
+# MAGIC # P3 v2 · Step 1 - Prior-auth scenario data with criterion-level ground truth
 # MAGIC
 # MAGIC **Why a P3-only dataset:** the shared synthetic data labelled whole requests as complete / missing / ambiguous, and an
 # MAGIC audit showed those labels contradicted the policies (e.g. CPAP requests with AHI 5–14 *and* Epworth > 10 meet policy
