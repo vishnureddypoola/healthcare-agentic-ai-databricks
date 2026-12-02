@@ -1,3 +1,0 @@
-mcp==1.30.0
-databricks-sdk==0.171.0
-uvicorn

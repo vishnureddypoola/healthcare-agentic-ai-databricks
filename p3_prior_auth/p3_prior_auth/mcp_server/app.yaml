@@ -1,7 +1,0 @@
-# Databricks App "mcp-hc-prior-auth" — custom MCP server. Endpoint: https://<app-url>/mcp
-command: ["python", "server.py"]
-env:
-  - name: CATALOG
-    value: "hc_agentic"
-  - name: DATABRICKS_WAREHOUSE_ID
-    valueFrom: sql-warehouse        # App resource: SQL warehouse (CAN USE), key "sql-warehouse"
