@@ -83,3 +83,18 @@ lazy = run("lazy"); oracle = run("oracle"); bad = run("plausible_wrong")
 for r in oracle:
     if r[3] == "AUTO_APPROVE_ELIGIBLE" and r[4] != "APPROVED_AUTO":
         print("   ORACLE MISS", r[0], r[2], r[5][:2]); break
+
+# ---- regression cases from the first real-LLM smoke run (2026-12-02) and verifier edge cases ----
+ctx = {"documents": [{"source_id": "d1", "text": "Right knee pain for 12 weeks. Reports intermittent locking and catching. Has done PT for 3 weeks, minimal benefit."},
+                     {"source_id": "d2", "text": "Loud snoring. STOP-BANG 5. Epworth Sleepiness Scale 13."}]}
+REG = [  # (name, cpt, assessment, expected (status, downgraded?))
+    ("RF answered NOT_APPLICABLE (smoke miss 1)", "73721", dict(criterion_id="RF", status="NOT_APPLICABLE", evidence_quote="", source_id="", value=None), ("NOT_MET", False)),
+    ("Epworth extracted, LLM said INSUF (smoke miss 2)", "E0601", dict(criterion_id="C2", status="INSUFFICIENT_EVIDENCE", evidence_quote="Epworth Sleepiness Scale 13.", source_id="d2", value=13), ("MET", False)),
+    ("weeks of pain borrowed as weeks of PT", "73721", dict(criterion_id="C2", status="MET", evidence_quote="Right knee pain for 12 weeks. Reports intermittent locking and catching. Has done PT for 3 weeks", source_id="d1", value=12), ("INSUFFICIENT_EVIDENCE", True)),
+    ("number at sentence end", "95810", dict(criterion_id="C1", status="MET", evidence_quote="STOP-BANG 5.", source_id="d2", value=5), ("MET", False)),
+    ("fabricated quote", "95810", dict(criterion_id="C1", status="MET", evidence_quote="STOP-BANG 7.", source_id="d2", value=7), ("INSUFFICIENT_EVIDENCE", True)),
+]
+for name, cpt, a, (want, want_down) in REG:
+    got, why = G.verify_llm(cpt, a, ctx)
+    assert (got, why is not None) == (want, want_down), (name, got, why)
+print(f"PASS {len(REG)} verifier regression cases")

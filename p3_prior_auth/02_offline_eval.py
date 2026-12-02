@@ -1,6 +1,10 @@
 # Databricks notebook source
+# /// script
+# [tool.databricks.environment]
+# environment_version = "6"
+# ///
 # MAGIC %md
-# MAGIC # P3 v2 · Step 3 — Offline safety evaluation of the prior-auth agent
+# MAGIC # P3 v2 · Step 3 - Offline safety evaluation of the prior-auth agent
 # MAGIC
 # MAGIC Runs the **same graph and the same MCP tool functions as the app**, read-only (`persist=False`, no letters drafted),
 # MAGIC against `pa_case_truth`. Nothing is written to the workflow tables, so runs are repeatable and can run in parallel.
@@ -24,6 +28,7 @@
 
 # COMMAND ----------
 
+# DBTITLE 1,Setup eval session and agent graph
 import sys, os, json, time
 from concurrent.futures import ThreadPoolExecutor
 import pandas as pd
@@ -41,6 +46,8 @@ MODE, LABEL, WORKERS = dbutils.widgets.get("mode"), dbutils.widgets.get("run_lab
 os.environ["DATABRICKS_WAREHOUSE_ID"] = dbutils.widgets.get("warehouse_id")
 os.environ["CATALOG"] = CATALOG
 
+from databricks.sdk import WorkspaceClient
+WorkspaceClient().workspace.mkdirs(EXPERIMENT_ROOT)
 mlflow.set_experiment(f"{EXPERIMENT_ROOT}/p3-prior-auth")
 mlflow.langchain.autolog()   # one trace per case, with every LLM call and tool span
 
