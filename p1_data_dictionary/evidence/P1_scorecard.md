@@ -28,10 +28,33 @@ Pipeline: LLM drafts column docs → rule-vs-LLM PHI cross-check → human stewa
 - Governance questions (PHI identifiers, masked samples): 100% stable, 1 tool call every run.
 - Real failure modes found: **false negative** ("HbA1c not in catalog": keyword search missed the abbreviation) and
   **wrong-but-confident table**. Both happened when the agent stopped after 2 calls.
-- Open gap: **groundedness**. The agent sometimes adds facts from model knowledge (e.g. LOINC 4549-2) that keyword
-  checks cannot catch. Next step: LLM-judge groundedness scoring (MLflow).
+- Keyword checks cannot see invented facts. See **2b. Groundedness** for the LLM-judge results.
 - 24/24 is evidence, not proof: baseline failure rate was ~1 in 24; more runs are needed for a statistical claim.
-- Latency tail (p95 27–62 s) is attributed to shared pay-per-token endpoint load, not agent logic.
+- Latency tail (p95 27-62 s) is attributed to shared pay-per-token endpoint load, not agent logic.
+
+## 2b. Groundedness (measured: MLflow 3 LLM judge, calibrated against a human audit)
+
+Keyword checks show the right facts are present; they cannot see **invented** ones. Each eval answer was scored by an
+LLM judge (`mlflow.genai.evaluate`, `make_judge`, GPT-OSS 120B) against the tool results the agent actually received,
+with 3 labels: grounded / minor_embellishment / unsupported_fact.
+
+| Round | Keyword correctness | Answers with an unsupported fact (human-audited) |
+|---|---|---|
+| 3: before fix | 23/24 (96%) | **5/24 (21%)**: invented example codes (LOINC 4548-4 from memory, RxNorm 1049630, CARC CO-45) + one meaning overreach |
+| 4: after `get_code_values` tool | **24/24 (100%)** | **1/24 (4%)**: RxNorm 1049630 again, in a run that did not call the new tool |
+
+- **Key finding:** 96% keyword accuracy hid a 21% ungrounded rate. The agent filled gaps with codes it knew from
+  training; some were even real, but none came from the governed catalog.
+- **Fix (tool, not prompt):** `get_code_values` returns the real codes in a coded, non-identifier column, so the agent
+  cites the data. The judge-rated `unsupported_fact` rate fell from 37.5% to 21%; after the audit, real serious
+  errors fell from 21% to 4%.
+- **Judge calibration (two-way):** judge v1 had 50% precision; v2 (rubric fixes + throttled calls, after 10/24 empty
+  verdicts at default parallelism) reached **92% grounded-vs-not agreement** with the human audit (75% on exact severity).
+  The judge also caught 2 errors in the human audit. Known judge blind spots: meaning-stretching, and identifier vs
+  sensitivity. It is also stricter than a human on refusals.
+- **Remaining gap:** the agent calls `get_code_values` when asked for a code, but not when it volunteers an "e.g."
+  example (3/24 runs used it). Next fix: put a few real example codes in `describe_table` output.
+- Caveats: 24 runs per round; GPT-OSS judging GPT-OSS (self-preference risk); the round-4 human audit focused on code claims.
 
 ## 3. Business value (ESTIMATE: assumptions stated)
 

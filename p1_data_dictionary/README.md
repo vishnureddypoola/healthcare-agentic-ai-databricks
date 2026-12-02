@@ -18,7 +18,8 @@ All data is **synthetic**. Built on Azure Databricks (serverless, Unity Catalog,
 | Auto-approved vs routed to steward | 63 (61%) / 40 (39%) |
 | Steward changed the LLM output when routed | **33 of 40 (83%)** |
 | Rule-based vs LLM PHI agreement | 67% (the gap is why a steward is in the loop) |
-| Agent accuracy (8 questions × 3 runs) | 96% → **100%** after a tool fix |
+| Agent accuracy (8 questions × 3 runs, keyword checks) | 96% → **100%** after a tool fix |
+| Answers containing an invented fact (LLM judge + human audit) | 21% → **4%** after giving the agent real code values |
 | Median answer latency | 7.6 s |
 | Steward effort reduction | **~85% (estimate**; assumptions in the [scorecard](evidence/P1_scorecard.md)) |
 
@@ -41,7 +42,7 @@ flowchart LR
     PUB --> T
 
     subgraph Apps["Databricks Apps"]
-        M["mcp-hc-dictionary<br/>MCP server · 6 read-only tools<br/>PHI masked server-side"]
+        M["mcp-hc-dictionary<br/>MCP server · 7 read-only tools<br/>PHI masked server-side"]
         C["hc-dictionary-chat<br/>Streamlit + LangGraph agent<br/>+ eval runner"]
     end
 
@@ -77,8 +78,14 @@ flowchart LR
   the agent concluded the data didn't exist. I fixed the **tool**, not the prompt: an empty search now says *"no match ≠
   absent, try a synonym or list_tables."* That raised accuracy from 96% to 100%, with a trade-off: some questions now use
   more tool calls.
-- **Open gap: groundedness.** The agent sometimes adds facts from model knowledge that keyword checks can't catch.
-  The next step is an LLM-judge groundedness metric (MLflow).
+- **Correct is not the same as grounded.** An MLflow 3 LLM judge, which compares each answer with the tool results the
+  agent actually saw, found that **21%** of answers contained an invented fact. Mostly these were example codes from
+  model memory (LOINC 4548-4, RxNorm 1049630, CARC CO-45), and none of them was visible to the 96% keyword score.
+- **Calibrate the judge, too.** Judge v1 had 50% precision. After rubric fixes and throttling, it agreed with my human
+  audit on 92% of runs, and it caught 2 mistakes in *my* audit. Calibration is two-way.
+- **Fix the evidence, not the prompt.** A new `get_code_values` tool returns the real codes in a column, so the agent
+  cites the catalog instead of its memory: invented facts fell from **21% to 4%**. The remaining case is an "e.g."
+  example the agent volunteers without calling the tool, and that's the next fix.
 
 The full numbers, assumptions and engineering lessons are in the [results scorecard](evidence/P1_scorecard.md).
 
