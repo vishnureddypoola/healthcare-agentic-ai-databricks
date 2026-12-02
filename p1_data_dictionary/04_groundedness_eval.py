@@ -170,6 +170,13 @@ LABELS = ["grounded", "minor_embellishment", "unsupported_fact"]
 print("judge labels :", per_run.judge.value_counts().to_dict())
 scored = per_run[per_run.judge.isin(LABELS)]
 print("judge returned a label for", len(scored), "of", len(per_run), "runs")
+print("JUDGE rates -> grounded:", round((per_run.judge == "grounded").mean(), 3),
+      "| minor:", round((per_run.judge == "minor_embellishment").mean(), 3),
+      "| unsupported_fact:", round((per_run.judge == "unsupported_fact").mean(), 3))
+display(pd.crosstab(per_run.case, per_run.judge))
+AUDITED = CSV.endswith("p1_eval_results_3.csv")  # the human audit labels belong to that CSV only
+if not AUDITED:
+    print("(no human audit for this CSV: judge-only results above; agreement below is not meaningful)")
 for _, r in per_run[~per_run.judge.isin(LABELS)].head(3).iterrows():
     print("   no verdict:", r.case, r.run, "| error:", str(r.get("groundedness_error"))[:250])
 print("agreement, grounded vs not (scored runs):",

@@ -7,6 +7,8 @@ Security model
 - Every query is parameterised (named markers + IDENTIFIER()) — no string-built SQL from user/LLM input.
 - Table names are validated against an allow-list regex and the configured catalog.
 - get_sample_rows() masks columns tagged as PHI before returning them.
+- get_code_values() returns real code values only for coded, non-identifier columns (eval finding: the agent was
+  quoting example codes from model memory, e.g. LOINC 4548-4 / RxNorm 1049630, instead of from the catalog).
 - The app's service principal needs: USE CATALOG/USE SCHEMA/SELECT on the catalog, CAN USE on the warehouse.
 """
 import os
@@ -129,6 +131,47 @@ def get_sample_rows(table: str, limit: int = 5) -> list[dict]:
         for c in cols
     )
     return run_sql(f"SELECT {select} FROM IDENTIFIER(:tbl) LIMIT {max(1, min(int(limit), 10))}", {"tbl": f"{CATALOG}.{s}.{n}"})
+
+
+# Human-readable label that belongs to a code column in the same table (only where the pairing is unambiguous;
+# e.g. claim_line.description describes the CPT service, so it must NOT label carc_code).
+CODE_LABELS = {
+    ("clinical", "observation", "loinc_code"): "display",
+    ("clinical", "condition", "icd10_code"): "description",
+    ("clinical", "medication_request", "rxnorm_code"): "medication",
+    ("clinical", "procedure_history", "cpt_code"): "description",
+    ("claims", "claim_line", "cpt_code"): "description",
+    ("prior_auth", "policy", "cpt_code"): "service_name",
+}
+
+
+@mcp.tool()
+def get_code_values(table: str, column: str, limit: int = 25) -> list[dict]:
+    """Actual code values present in a coded column (LOINC, ICD-10, SNOMED, RxNorm, CPT, CARC ...) with a label where
+    one exists and a row count. ALWAYS call this before quoting any specific code value: only quote codes it returns.
+    Only works for columns documented with a code system and no HIPAA identifier."""
+    s, n = _check_table(table)
+    col = column.strip().lower()
+    meta = run_sql(
+        f"""SELECT column_name, code_system, phi_identifier FROM {DOCS}
+            WHERE table_schema = :s AND table_name = :n AND column_name = :c""",
+        {"s": s, "n": n, "c": col},
+    )
+    if not meta:
+        raise ValueError(f"{s}.{n}.{col} is not a documented column")
+    if (meta[0]["code_system"] or "NONE") == "NONE":
+        raise ValueError(f"{s}.{n}.{col} is not a coded column (code_system NONE); use get_sample_rows instead")
+    if (meta[0]["phi_identifier"] or "NONE") != "NONE":
+        raise ValueError(f"{s}.{n}.{col} is a HIPAA identifier; its values are never returned")
+    label = CODE_LABELS.get((s, n, col))
+    # column names come from the steward-approved docs / the fixed map above, never from free text
+    label_sql = f"first(`{label}`) AS label, " if label else ""
+    rows = run_sql(
+        f"""SELECT `{col}` AS code, {label_sql}count(*) AS row_count FROM IDENTIFIER(:tbl)
+            WHERE `{col}` IS NOT NULL GROUP BY `{col}` ORDER BY row_count DESC LIMIT {max(1, min(int(limit), 100))}""",
+        {"tbl": f"{CATALOG}.{s}.{n}"},
+    )
+    return [dict(r, code_system=meta[0]["code_system"]) for r in rows]
 
 
 @mcp.tool()
