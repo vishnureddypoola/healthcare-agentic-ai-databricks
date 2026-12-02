@@ -14,7 +14,7 @@ SCHEMA_PA = "prior_auth"          # PA requests, policies, review queue, determi
 SCHEMA_AI = "ai"                  # column docs, UC functions, eval sets, agent logs
 
 # ---- Models (check Serving > Foundation models in YOUR workspace; names change) --
-LLM_ENDPOINT = os.getenv("LLM_ENDPOINT", "databricks-claude-sonnet-5-5")
+LLM_ENDPOINT = os.getenv("LLM_ENDPOINT", "databricks-gpt-oss-120b")
 LLM_ENDPOINT_CHEAP = os.getenv("LLM_ENDPOINT_CHEAP", "databricks-claude-haiku-5-5")
 EMBEDDING_ENDPOINT = os.getenv("EMBEDDING_ENDPOINT", "databricks-gte-large-en")
 
