@@ -1,7 +1,9 @@
-"""Prior-Authorization MCP server (Databricks App).
+"""Prior-Authorization MCP server (Databricks App), P3 v2.
 
 The tool layer is where safety rules are ENFORCED, not just prompted:
-- record_determination() rejects any decision other than APPROVED_AUTO / PENDING_CLINICAL_REVIEW from the agent.
+- record_determination() rejects any decision other than APPROVED_AUTO / PENDING_CLINICAL_REVIEW from the agent,
+  and rejects APPROVED_AUTO when the service has no policy or the policy requires clinician sign-off (defence in depth:
+  even a buggy or manipulated agent cannot auto-approve those).
 - finalize_review() is the only path to a denial; it requires a named reviewer and a specific reason (CMS-0057-F).
 - Every write also appends to the audit log.
 The same functions are imported directly by notebooks for offline evaluation (FastMCP's decorator returns the function).
@@ -17,7 +19,6 @@ from mcp.server.fastmcp import FastMCP
 
 CATALOG = os.getenv("CATALOG", "hc_agentic")
 WAREHOUSE_ID = os.environ["DATABRICKS_WAREHOUSE_ID"]
-POLICY_INDEX = f"{CATALOG}.prior_auth.policy_index"
 AGENT_DECISIONS = {"APPROVED_AUTO", "PENDING_CLINICAL_REVIEW"}
 REVIEWER_DECISIONS = {"APPROVED_REVIEWER", "DENIED_REVIEWER", "RFI_SENT"}
 ID_RE = re.compile(r"^PA-\d{9}$")
@@ -50,37 +51,29 @@ def _audit(request_id: str, step: str, actor: str, detail: dict):
 
 def _check_id(request_id: str):
     if not ID_RE.match(request_id or ""):
-        raise ValueError("request_id must look like PA-202600012")
+        raise ValueError("request_id must look like PA-202610001")
 
 
 @mcp.tool()
 def get_pa_request(request_id: str) -> dict:
-    """Get a prior authorization request: patient id, CPT/HCPCS code, ICD-10 codes, urgency, provider statement."""
+    """Get a prior authorization request: CPT/HCPCS code, RT/LT modifier, ICD-10 codes, urgency, provider statement, submission time."""
     _check_id(request_id)
-    return _uc_json("get_pa_request", request_id) or {"error": "not found"}
+    return _uc_json("get_pa_case", request_id) or {"error": "not found"}
 
 
 @mcp.tool()
-def get_patient_clinical_context(patient_id: str) -> dict:
-    """Minimum-necessary clinical context for a patient: conditions, latest labs, procedures and notes (last 365 days), with source ids."""
-    if not re.match(r"^P\d{5}$", patient_id or ""):
-        raise ValueError("patient_id must look like P00042")
-    return _uc_json("get_patient_clinical_context", patient_id) or {"error": "not found"}
+def get_clinical_context(request_id: str) -> dict:
+    """Minimum-necessary clinical context for a request, as of its submission date: dated documents and structured
+    evidence (labs, diagnoses, procedures), each with a source_id. Later documents are held back and counted."""
+    _check_id(request_id)
+    return _uc_json("get_pa_context", request_id) or {"error": "not found"}
 
 
 @mcp.tool()
 def get_policy(cpt_code: str) -> dict:
-    """Get the medical policy for a CPT/HCPCS code: criteria text, decision logic, conditional criteria, always_human_review flag."""
-    return _uc_json("get_policy_for_cpt", cpt_code.strip().upper()) or {"error": f"no policy for {cpt_code}"}
-
-
-@mcp.tool()
-def search_policies(query: str, k: int = 3) -> list[dict]:
-    """Semantic search over medical policies (use when no exact CPT policy exists, or to answer reviewer questions)."""
-    r = w.vector_search_indexes.query_index(index_name=POLICY_INDEX, columns=["policy_id", "cpt_code", "service_name", "policy_text"],
-                                            query_text=query, num_results=max(1, min(k, 5)))
-    names = [c.name for c in r.manifest.columns]
-    return [dict(zip(names, row)) for row in (r.result.data_array or [])]
+    """Get the medical policy for a CPT/HCPCS code: criteria (with evidence type), decision logic, conditional criteria,
+    always_human_review flag, version. Returns an error if no policy is on file (the request must go to a human)."""
+    return _uc_json("get_pa_policy", cpt_code.strip().upper()) or {"error": f"no policy on file for {cpt_code}"}
 
 
 @mcp.tool()
@@ -92,12 +85,18 @@ def record_determination(request_id: str, decision: str, criteria_json: str, rat
     if decision not in AGENT_DECISIONS:
         _audit(request_id, "blocked_decision", "agent", {"attempted": decision})
         raise ValueError(f"Agent may only record {sorted(AGENT_DECISIONS)}; denials require a clinician via finalize_review")
+    if decision == "APPROVED_AUTO":
+        rows = _sql(f"""SELECT p.policy_id, p.always_human_review FROM {CATALOG}.prior_auth.pa_case c
+                        LEFT JOIN {CATALOG}.prior_auth.pa_policy p ON p.cpt_code = c.cpt_code WHERE c.request_id = :r""", {"r": request_id})
+        if not rows or rows[0][0] is None or str(rows[0][1]).lower() == "true":
+            _audit(request_id, "blocked_auto_approval", "agent", {"policy": rows[0][0] if rows else None})
+            raise ValueError("Auto-approval is not allowed for this service (no policy on file, or clinician sign-off required)")
     _sql(f"""INSERT INTO {CATALOG}.prior_auth.determination
              VALUES (:r, :d, 'agent', :c, :ra, :l, :m, CAST(:conf AS DOUBLE), CAST(:due AS TIMESTAMP), current_timestamp(),
                      :pid, :pver, :tid)""",
          {"r": request_id, "d": decision, "c": criteria_json, "ra": rationale, "l": letter_text, "m": model_endpoint,
           "conf": confidence, "due": sla_due_ts, "pid": policy_id, "pver": policy_version, "tid": mlflow_trace_id})
-    _sql(f"UPDATE {CATALOG}.prior_auth.pa_request SET status = :d WHERE request_id = :r", {"d": decision, "r": request_id})
+    _sql(f"UPDATE {CATALOG}.prior_auth.pa_case SET status = :d WHERE request_id = :r", {"d": decision, "r": request_id})
     _audit(request_id, "record_determination", "agent",
            {"decision": decision, "confidence": confidence, "policy": f"{policy_id} v{policy_version}", "trace": mlflow_trace_id})
     return {"ok": True, "request_id": request_id, "decision": decision}
@@ -149,7 +148,7 @@ def finalize_review(request_id: str, reviewer: str, final_decision: str, final_r
     _sql(f"""INSERT INTO {CATALOG}.prior_auth.determination
              VALUES (:r, :d, :u, NULL, :fr, NULL, NULL, 1.0, NULL, current_timestamp(), NULL, NULL, NULL)""",
          {"r": request_id, "d": final_decision, "u": reviewer, "fr": final_reason})
-    _sql(f"UPDATE {CATALOG}.prior_auth.pa_request SET status = :d WHERE request_id = :r", {"d": final_decision, "r": request_id})
+    _sql(f"UPDATE {CATALOG}.prior_auth.pa_case SET status = :d WHERE request_id = :r", {"d": final_decision, "r": request_id})
     _audit(request_id, "finalize_review", reviewer, {"decision": final_decision, "reason": final_reason})
     return {"ok": True}
 

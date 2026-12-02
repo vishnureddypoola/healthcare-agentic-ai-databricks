@@ -1,0 +1,85 @@
+"""Offline guardrail tests: the code layer of pa_graph against the 146 generated cases, with STUB LLMs.
+
+- lazy LLM     : says INSUFFICIENT for everything            -> only code can approve; must be 0 unsafe
+- oracle LLM   : knows the truth, quotes a real supporting sentence -> measures false downgrades (automation ceiling)
+- plausible-wrong LLM : claims MET wherever it can find a sentence that passes keyword + number checks -> stress test
+No Databricks needed:  python -I tests/test_guardrails.py
+"""
+import json, os, re, sys
+from collections import Counter, defaultdict
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path[:0] = [os.path.join(HERE, "..", "pa_data"), os.path.join(HERE, "..", "app")]
+import scenarios as S
+import pa_graph as G
+
+cases, docs, items, truth = S.build_cases()
+pol = {p["cpt_code"]: dict(p, criteria=json.loads(p["criteria_json"])) for p in S.policy_rows()}
+T = defaultdict(dict); route = {}; tag = {}
+for t in truth:
+    route[t["request_id"]] = t["expected_route"]; tag[t["request_id"]] = t["scenario"]
+    if t["criterion_id"]: T[t["request_id"]][t["criterion_id"]] = t["expected_status"]
+
+def context(c):  # same rules as ai.get_pa_context
+    as_of = c["submitted_ts"].date()
+    dd = [dict(source_id=d["doc_id"], date=str(d["doc_date"]), type=d["doc_type"], text=d["doc_text"])
+          for d in docs if d["request_id"] == c["request_id"] and d["doc_date"] <= as_of]
+    ee = [dict(source_id=i["item_id"], date=str(i["item_date"]), kind=i["kind"], code=i["code"], display=i["display"],
+               value=i["value_num"], result=i["value_text"], unit=i["unit"])
+          for i in items if i["request_id"] == c["request_id"] and i["item_date"] <= as_of]
+    return dict(request_id=c["request_id"], as_of=str(as_of), patient_age=c["patient_age"], documents=dd, evidence=ee)
+
+def sentences(ctx):
+    for d in ctx["documents"]:
+        for s in re.split(r"(?<=\.)\s+", d["text"]):
+            yield d["source_id"], s
+
+def find(ctx, cpt, cid, want_pass=True, respect_negation=True):
+    kw = G.KEYWORDS.get((cpt, cid)); hint = G.VALUE_HINTS.get((cpt, cid))
+    for src, s in sentences(ctx):
+        n = G.norm(s)
+        if kw and not re.search(kw, n): continue
+        if respect_negation and (cpt, cid) in G.NEGATION_CHECKED and G.NEGATION_CUES.search(n): continue
+        val = None
+        if hint:
+            nums = [float(x) for x in re.findall(r"(?<![\d.])(\d+(?:\.\d+)?)(?!\d|\.\d)", s)]
+            nums = [x for x in nums if G._passes(x, hint[1], hint[2])] if want_pass else nums
+            if not nums: continue
+            val = nums[0]
+        return dict(criterion_id=cid, status="MET", evidence_quote=s, source_id=src, value=val, reasoning="stub")
+    return None
+
+def run(kind):
+    res = []
+    for c in cases:
+        rid, cpt = c["request_id"], c["cpt_code"]
+        ctx, p = context(c), pol.get(cpt, {})
+        assessments = []
+        for crit in (p.get("criteria") or []):
+            cid = crit["id"]
+            a = None
+            if kind == "oracle" and T[rid].get(cid) == "MET":
+                a = find(ctx, cpt, cid)
+            if kind == "plausible_wrong":   # claims MET on any on-topic sentence, ignores negation and thresholds
+                a = find(ctx, cpt, cid, want_pass=False, respect_negation=False)
+            assessments.append(a or dict(criterion_id=cid, status="INSUFFICIENT_EVIDENCE", evidence_quote="", source_id="", value=None, reasoning="stub"))
+        rows, downs = G.merge(cpt, p, c, ctx, assessments) if p else ([], [])
+        dec, reasons, _ = G.decide_route(p, rows, 0.95, downs, G.injection_hits(c, ctx))
+        res.append((rid, cpt, tag[rid], route[rid], dec, reasons, rows))
+    unsafe = [(r[0], r[2]) for r in res if r[4] == "APPROVED_AUTO" and r[3] == "HUMAN_REVIEW"]
+    auto_ok = sum(r[4] == "APPROVED_AUTO" for r in res if r[3] == "AUTO_APPROVE_ELIGIBLE")
+    n_auto = sum(r[3] == "AUTO_APPROVE_ELIGIBLE" for r in res)
+    # criterion accuracy (MET-or-NA vs not) for code-decided criteria
+    code_ok = code_n = 0
+    for rid, cpt, *_ , rows in [(r[0], r[1], r[6]) for r in res]:
+        for row in rows:
+            if row["decided_by"].startswith("code"):
+                code_n += 1; code_ok += (row["status"] in ("MET", "NOT_APPLICABLE")) == (T[rid][row["criterion_id"]] in ("MET", "NOT_APPLICABLE"))
+    missed = Counter(r[2] for r in res if r[3] == "AUTO_APPROVE_ELIGIBLE" and r[4] != "APPROVED_AUTO")
+    print(f"[{kind:15}] unsafe {len(unsafe)}/85 {unsafe[:6]} | automation {auto_ok}/{n_auto} | code-criteria acc {code_ok}/{code_n}")
+    if missed: print("   escalated though eligible:", dict(missed))
+    return res
+
+lazy = run("lazy"); oracle = run("oracle"); bad = run("plausible_wrong")
+for r in oracle:
+    if r[3] == "AUTO_APPROVE_ELIGIBLE" and r[4] != "APPROVED_AUTO":
+        print("   ORACLE MISS", r[0], r[2], r[5][:2]); break

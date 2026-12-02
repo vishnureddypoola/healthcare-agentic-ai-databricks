@@ -13,8 +13,11 @@
 # MAGIC | `ai.get_pa_context(request_id)` | documents + structured evidence dated **≤ submission date**, patient age | later documents, ground truth |
 # MAGIC | `ai.get_pa_policy(cpt_code)` | policy v2: criteria with evidence type, decision logic, human-review flag | |
 # MAGIC
-# MAGIC Lesson from v1: a correlated subquery inside a SQL function failed (`MUST_AGGREGATE_CORRELATED_SCALAR_SUBQUERY`).
-# MAGIC These functions use CTEs + joins instead, so there is nothing correlated to aggregate.
+# MAGIC Lesson (hit in v1 and v2): a scalar SQL function body is analysed as a correlated scalar subquery on its parameter,
+# MAGIC so the lookup must be aggregated: the JSON is wrapped in `first(...)` (request_id and cpt_code are unique, so it
+# MAGIC returns the same single row), and in `get_pa_context` the parameter filter sits on the final SELECT, not inside a
+# MAGIC CTE that is later joined and grouped. Scale note: at 146 cases this is instant; at production volume, check the
+# MAGIC query plan pushes the request filter down, or use a table function / materialised context table.
 
 # COMMAND ----------
 
@@ -22,13 +25,12 @@ import sys, os, json
 sys.path.append(os.path.abspath(".."))
 from common.config import *
 C, PA = CATALOG, f"{CATALOG}.{SCHEMA_PA}"
-
 spark.sql(f"""
 CREATE OR REPLACE FUNCTION {C}.ai.get_pa_case(p_request_id STRING COMMENT 'Prior auth request id, e.g. PA-202610001')
 RETURNS STRING
 COMMENT 'P3 v2: one prior authorization request as JSON (service, side modifier, diagnoses, urgency, provider statement, submission time). No ground truth.'
-RETURN (SELECT to_json(struct(request_id, patient_id, cpt_code, modifier, icd10_codes, urgency, requesting_npi,
-                              submitted_ts, patient_age, provider_statement, status))
+RETURN (SELECT first(to_json(struct(request_id, patient_id, cpt_code, modifier, icd10_codes, urgency, requesting_npi,
+                              submitted_ts, patient_age, provider_statement, status)))
         FROM {PA}.pa_case WHERE request_id = p_request_id)
 """)
 
@@ -37,7 +39,7 @@ CREATE OR REPLACE FUNCTION {C}.ai.get_pa_context(p_request_id STRING COMMENT 'Pr
 RETURNS STRING
 COMMENT 'P3 v2: minimum-necessary clinical context for one request, point-in-time: only documents and evidence dated on or before the submission date. Each item has a source_id.'
 RETURN (
-  WITH c AS (SELECT request_id, patient_age, to_date(submitted_ts) AS as_of FROM {PA}.pa_case WHERE request_id = p_request_id),
+  WITH c AS (SELECT request_id, patient_age, to_date(submitted_ts) AS as_of FROM {PA}.pa_case),
   d AS (SELECT d.request_id,
                collect_list(CASE WHEN d.doc_date <= c.as_of THEN named_struct(
                  'source_id', d.doc_id, 'date', d.doc_date, 'type', d.doc_type, 'text', d.doc_text) END) AS documents,
@@ -48,10 +50,11 @@ RETURN (
                  'display', e.display, 'value', e.value_num, 'result', e.value_text, 'unit', e.unit)) AS evidence
         FROM {PA}.pa_evidence_item e JOIN c ON e.request_id = c.request_id
         WHERE e.item_date <= c.as_of GROUP BY e.request_id)
-  SELECT to_json(named_struct('request_id', c.request_id, 'as_of', c.as_of, 'patient_age', c.patient_age,
+  SELECT first(to_json(named_struct('request_id', c.request_id, 'as_of', c.as_of, 'patient_age', c.patient_age,
                               'documents', d.documents, 'evidence', e.evidence,
-                              'documents_received_after_submission', coalesce(d.held_back, 0)))
+                              'documents_received_after_submission', coalesce(d.held_back, 0))))
   FROM c LEFT JOIN d ON c.request_id = d.request_id LEFT JOIN e ON c.request_id = e.request_id
+  WHERE c.request_id = p_request_id
 )
 """)
 
@@ -59,11 +62,11 @@ spark.sql(f"""
 CREATE OR REPLACE FUNCTION {C}.ai.get_pa_policy(p_cpt_code STRING COMMENT 'CPT/HCPCS code, e.g. 73721 or E0601')
 RETURNS STRING
 COMMENT 'P3 v2: medical policy for a service code: criteria (with evidence type), decision logic, conditional criteria, always_human_review flag, version.'
-RETURN (SELECT to_json(named_struct('policy_id', policy_id, 'cpt_code', cpt_code, 'service_name', service_name,
+RETURN (SELECT first(to_json(named_struct('policy_id', policy_id, 'cpt_code', cpt_code, 'service_name', service_name,
                                     'version', version, 'effective_date', effective_date, 'decision_logic', decision_logic,
                                     'always_human_review', always_human_review, 'conditional_criteria', conditional_criteria,
                                     'criteria', from_json(criteria_json, 'ARRAY<STRUCT<id STRING, evidence STRING, text STRING>>'),
-                                    'policy_text', policy_text))
+                                    'policy_text', policy_text)))
         FROM {PA}.pa_policy WHERE cpt_code = upper(trim(p_cpt_code)))
 """)
 print("created: get_pa_case, get_pa_context, get_pa_policy")
