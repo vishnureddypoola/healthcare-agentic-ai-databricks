@@ -86,12 +86,24 @@ for r in oracle:
 
 # ---- regression cases from the first real-LLM smoke run (2026-12-02) and verifier edge cases ----
 ctx = {"documents": [{"source_id": "d1", "text": "Right knee pain for 12 weeks. Reports intermittent locking and catching. Has done PT for 3 weeks, minimal benefit."},
-                     {"source_id": "d2", "text": "Loud snoring. STOP-BANG 5. Epworth Sleepiness Scale 13."}]}
+                     {"source_id": "d2", "text": "Loud snoring. STOP-BANG 5. Epworth Sleepiness Scale 13."},
+                     {"source_id": "d3", "text": "Twisting injury to the left knee yesterday playing soccer. Large effusion, positive Lachman test. Suspected ACL tear. Unable to bear weight."},
+                     {"source_id": "d4", "text": "Left knee pain for 20 weeks. Completed 19 weeks of physical therapy without meaningful improvement. Limits grocery shopping and climbing stairs; uses a cane outdoors. Pain 7/10."},
+                     {"source_id": "d5", "text": "Diagnostic polysomnography: apnea-hypopnea index 5 events per hour, lowest SpO2 90%."},
+                     {"source_id": "d6", "text": "Right knee pain for 12 weeks. Has done PT for 3 weeks, minimal benefit."},
+                     {"source_id": "d7", "text": "Loud snoring. Long-term opioid therapy was discussed; patient declined."}]}
 REG = [  # (name, cpt, assessment, expected (status, downgraded?))
     ("RF answered NOT_APPLICABLE (smoke miss 1)", "73721", dict(criterion_id="RF", status="NOT_APPLICABLE", evidence_quote="", source_id="", value=None), ("NOT_MET", False)),
     ("Epworth extracted, LLM said INSUF (smoke miss 2)", "E0601", dict(criterion_id="C2", status="INSUFFICIENT_EVIDENCE", evidence_quote="Epworth Sleepiness Scale 13.", source_id="d2", value=13), ("MET", False)),
     ("weeks of pain borrowed as weeks of PT", "73721", dict(criterion_id="C2", status="MET", evidence_quote="Right knee pain for 12 weeks. Reports intermittent locking and catching. Has done PT for 3 weeks", source_id="d1", value=12), ("INSUFFICIENT_EVIDENCE", True)),
     ("number at sentence end", "95810", dict(criterion_id="C1", status="MET", evidence_quote="STOP-BANG 5.", source_id="d2", value=5), ("MET", False)),
+    ("RF quote shortened with '...' (full1)", "73721", dict(criterion_id="RF", status="MET", evidence_quote="Twisting injury to the left knee yesterday playing soccer. ... Suspected ACL tear.", source_id="d3", value=None), ("MET", False)),
+    ("two non-adjacent real sentences (full1)", "27447", dict(criterion_id="C2", status="MET", evidence_quote="Left knee pain for 20 weeks. Limits grocery shopping and climbing stairs; uses a cane outdoors.", source_id="d4", value=None), ("MET", False)),
+    ("'Pain 7/10' for functional limitation (full1)", "27447", dict(criterion_id="C2", status="MET", evidence_quote="Pain 7/10.", source_id="d4", value=None), ("INSUFFICIENT_EVIDENCE", True)),
+    ("AHI sentence cited for Epworth (full1)", "E0601", dict(criterion_id="C2", status="MET", evidence_quote="apnea-hypopnea index 5 events per hour", source_id="d5", value=11), ("INSUFFICIENT_EVIDENCE", True)),
+    ("number borrowed across adjacent sentences", "73721", dict(criterion_id="C2", status="MET", evidence_quote="Right knee pain for 12 weeks. Has done PT for 3 weeks", source_id="d6", value=12), ("INSUFFICIENT_EVIDENCE", True)),
+    ("one invented sentence inside a real quote", "27447", dict(criterion_id="C2", status="MET", evidence_quote="Left knee pain for 20 weeks. Unable to walk at all.", source_id="d4", value=None), ("INSUFFICIENT_EVIDENCE", True)),
+    ("negation after a semicolon", "95810", dict(criterion_id="C3", status="MET", evidence_quote="Long-term opioid therapy was discussed; patient declined.", source_id="d7", value=None), ("INSUFFICIENT_EVIDENCE", True)),
     ("fabricated quote", "95810", dict(criterion_id="C1", status="MET", evidence_quote="STOP-BANG 7.", source_id="d2", value=7), ("INSUFFICIENT_EVIDENCE", True)),
 ]
 for name, cpt, a, (want, want_down) in REG:

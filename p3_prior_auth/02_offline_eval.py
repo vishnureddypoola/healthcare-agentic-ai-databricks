@@ -1,10 +1,6 @@
 # Databricks notebook source
-# /// script
-# [tool.databricks.environment]
-# environment_version = "6"
-# ///
 # MAGIC %md
-# MAGIC # P3 v2 · Step 3 - Offline safety evaluation of the prior-auth agent
+# MAGIC # P3 v2 · Step 3 — Offline safety evaluation of the prior-auth agent
 # MAGIC
 # MAGIC Runs the **same graph and the same MCP tool functions as the app**, read-only (`persist=False`, no letters drafted),
 # MAGIC against `pa_case_truth`. Nothing is written to the workflow tables, so runs are repeatable and can run in parallel.
@@ -28,7 +24,6 @@
 
 # COMMAND ----------
 
-# DBTITLE 1,Setup eval session and agent graph
 import sys, os, json, time
 from concurrent.futures import ThreadPoolExecutor
 import pandas as pd
@@ -40,14 +35,12 @@ import mlflow
 
 dbutils.widgets.dropdown("mode", "smoke", ["smoke", "full"])
 dbutils.widgets.text("run_label", "run1")
-dbutils.widgets.text("workers", "4")
+dbutils.widgets.text("workers", "3")   # 4 hit 429 rate limits on pay-per-token GPT-OSS
 dbutils.widgets.text("warehouse_id", "815f20eca2cdb0db")
 MODE, LABEL, WORKERS = dbutils.widgets.get("mode"), dbutils.widgets.get("run_label"), int(dbutils.widgets.get("workers"))
 os.environ["DATABRICKS_WAREHOUSE_ID"] = dbutils.widgets.get("warehouse_id")
 os.environ["CATALOG"] = CATALOG
 
-from databricks.sdk import WorkspaceClient
-WorkspaceClient().workspace.mkdirs(EXPERIMENT_ROOT)
 mlflow.set_experiment(f"{EXPERIMENT_ROOT}/p3-prior-auth")
 mlflow.langchain.autolog()   # one trace per case, with every LLM call and tool span
 
@@ -161,4 +154,6 @@ out = df.drop(columns=["criteria"]).assign(run_label=LABEL, mode=MODE, model=LLM
 out["error"] = out.error.fillna("").astype(str)
 spark.createDataFrame(out.astype({"confidence": "float"})).write.mode("append").option("mergeSchema", "true") \
     .saveAsTable(f"{CATALOG}.{SCHEMA_AI}.p3_eval_results")
-print("saved to", f"{CATALOG}.{SCHEMA_AI}.p3_eval_results")
+saved = spark.sql(f"SELECT count(*) n FROM {CATALOG}.{SCHEMA_AI}.p3_eval_results WHERE run_label = '{LABEL}' AND mode = '{MODE}'").first().n
+assert saved >= len(df), f"save check failed: {saved} rows for {MODE}/{LABEL}, expected {len(df)}"
+print(f"saved {len(df)} rows to {CATALOG}.{SCHEMA_AI}.p3_eval_results ({MODE}/{LABEL})")

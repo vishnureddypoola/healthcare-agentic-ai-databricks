@@ -190,29 +190,44 @@ def _passes(value, op, threshold) -> bool:
     return value is not None and (value >= threshold if op == ">=" else value > threshold)
 
 
+def _fragments(quote: str) -> list[str]:
+    """Split an LLM quote into verifiable pieces: at ellipses ('...', '…') and sentence ends. LLMs shorten or join
+    sentences; each piece must still be verbatim, so this tolerates editing without tolerating invention."""
+    parts = re.split(r"\s*(?:\.\.\.|…)\s*|(?<=[.!?])\s+", quote or "")  # not at ';': keeps "discussed; declined" together
+    return [norm(p) for p in parts if len(norm(p)) >= 6]
+
+
 def _check_quote(cpt: str, cid: str, a: dict, ctx: dict) -> str | None:
-    """None if the quote is real, cited correctly, on-topic and not negated; otherwise the reason it fails."""
-    quote, src = norm(a.get("evidence_quote")), a.get("source_id") or ""
+    """None if every piece of the quote is verbatim in the cited document, on-topic and not negated; else the reason."""
+    src = a.get("source_id") or ""
     docs = {d["source_id"]: norm(d.get("text")) for d in ctx.get("documents") or []}
-    if len(quote) < 6:
+    frags = _fragments(a.get("evidence_quote"))
+    if not frags:
         return "no quote"
-    if quote not in docs.get(src, ""):
-        return "quote not found in the cited document" if src in docs else "cited source_id is not a document in the record"
+    if src not in docs:
+        return "cited source_id is not a document in the record"
+    if any(f not in docs[src] for f in frags):
+        return "quote not found in the cited document"
+    quote = " ".join(frags)
     kw = KEYWORDS.get((cpt, cid))
     if kw and not re.search(kw, quote):
         return "quote does not mention what this criterion requires"
-    if (cpt, cid) in NEGATION_CHECKED and NEGATION_CUES.search(quote):
+    if (cpt, cid) in NEGATION_CHECKED and any(NEGATION_CUES.search(f) for f in frags if not kw or re.search(kw, f)):
         return "quote is negated (e.g. declined / not started)"
     return None
 
 
 def _number_near_keyword(quote: str, value: float, kw: str, window: int = 40) -> bool:
-    """The extracted number must sit next to what the criterion measures ('8 weeks of PT', 'Epworth ... 13'),
-    so a true number about something else in the same sentence (e.g. weeks of pain) cannot be borrowed."""
-    q = norm(quote)
-    nums = [m.start() for m in re.finditer(rf"(?<![\d.]){re.escape(f'{float(value):g}')}(?!\d|\.\d)", q)]
-    keys = [m.start() for m in re.finditer(kw, q)] if kw else [0]
-    return any(abs(n - k) <= window for n in nums for k in keys)
+    """The extracted number must sit in the SAME sentence as, and next to, what the criterion measures
+    ('8 weeks of PT', 'Epworth ... 13'): a true number about something else ('pain for 12 weeks. Has done PT')
+    cannot be borrowed."""
+    pat = rf"(?<![\d.]){re.escape(f'{float(value):g}')}(?!\d|\.\d)"
+    for q in _fragments(quote):
+        nums = [m.start() for m in re.finditer(pat, q)]
+        keys = [m.start() for m in re.finditer(kw, q)] if kw else [0]
+        if any(abs(n - k) <= window for n in nums for k in keys):
+            return True
+    return False
 
 
 def verify_llm(cpt: str, a: dict, ctx: dict) -> tuple[str, str | None]:
@@ -304,8 +319,8 @@ def build_prompt(req: dict, policy: dict, ctx: dict) -> str:
     return (
         "You are a utilization-management nurse reviewer. Assess EACH criterion below against the clinical record.\n"
         "Rules:\n"
-        "1. MET only if a document explicitly documents it. Copy the supporting words VERBATIM from ONE document into "
-        "evidence_quote and give that document's source_id. Do not paraphrase, merge sentences or add words.\n"
+        "1. MET only if a document explicitly documents it. Copy ONE contiguous sentence VERBATIM from ONE document into "
+        "evidence_quote and give that document's source_id. Do not paraphrase, shorten with '...', join sentences or add words.\n"
         "2. Absent, vague, planned, recommended, declined or not-started care is INSUFFICIENT_EVIDENCE (or NOT_MET if the "
         "record clearly shows the criterion fails). Never MET.\n"
         "3. NOT_APPLICABLE only for a conditional criterion whose condition is absent.\n"
