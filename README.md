@@ -26,7 +26,7 @@ dictionary as read-only tools with identifiers masked server-side, and a LangGra
 | Columns documented in Unity Catalog | 103 / 103 |
 | Steward changed the LLM output when routed | 33 of 40 (83%) |
 | Agent keyword accuracy | 96% → 100% after a tool fix |
-| Answers with an invented fact (MLflow LLM judge, calibrated to a human audit at 92% agreement) | 21% → 4% |
+| Answers with an invented fact (MLflow LLM judge; Cohen's κ 0.75 vs a human audit, 88–92% agreement across runs) | 21% → 4% |
 | Steward effort reduction | ~85% (estimate; [assumptions](p1_data_dictionary/evidence/P1_scorecard.md)) |
 
 Full write-up, architecture diagram, screenshots and lessons: [p1_data_dictionary/README.md](p1_data_dictionary/README.md)

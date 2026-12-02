@@ -1,6 +1,10 @@
 # Databricks notebook source
+# /// script
+# [tool.databricks.environment]
+# environment_version = "6"
+# ///
 # MAGIC %md
-# MAGIC # P3 · Step 1 — Workflow tables, UC context functions, policy index
+# MAGIC # P3 · Step 1 - Workflow tables, UC context functions, policy index
 # MAGIC Regulatory framing to put in your README (verify dates before you present):
 # MAGIC * **CMS-0057-F**: impacted payers must decide in **72 h (expedited) / 7 calendar days (standard)** since Jan 1 2026,
 # MAGIC   give a **specific reason for every denial**, and stand up FHIR **Prior Authorization APIs by Jan 1 2027**.
@@ -38,11 +42,12 @@ spark.sql(f"""CREATE TABLE IF NOT EXISTS {C}.prior_auth.audit_log (
 
 # COMMAND ----------
 
+# DBTITLE 1,Create UC context functions
 spark.sql(f"""
 CREATE OR REPLACE FUNCTION {C}.ai.get_pa_request(p_request_id STRING COMMENT 'Prior auth request id, e.g. PA-202600012')
 RETURNS STRING
 COMMENT 'Returns one prior authorization request (service, diagnosis codes, urgency, provider statement) as JSON.'
-RETURN (SELECT to_json(struct(request_id, patient_id, cpt_code, icd10_codes, urgency, requesting_npi, submitted_ts, provider_statement, status))
+RETURN (SELECT first(to_json(struct(request_id, patient_id, cpt_code, icd10_codes, urgency, requesting_npi, submitted_ts, provider_statement, status)))
         FROM {C}.prior_auth.pa_request WHERE request_id = p_request_id)
 """)  # NOTE: synthetic_expected_quality is deliberately NOT exposed - it is evaluation ground truth only.
 
@@ -51,20 +56,20 @@ CREATE OR REPLACE FUNCTION {C}.ai.get_patient_clinical_context(p_patient_id STRI
 RETURNS STRING
 COMMENT 'Minimum-necessary clinical context for utilization review: age, sex, plan, active conditions, latest labs, procedures and notes from the last 365 days, each with a source id.'
 RETURN (
-  SELECT to_json(named_struct(
+  SELECT first(to_json(named_struct(
     'patient_id', p.patient_id,
     'age', floor(months_between(current_date(), p.birth_date) / 12),
     'sex', p.sex, 'plan', p.payer_plan_name,
     'conditions', (SELECT collect_list(named_struct('source_id', condition_id, 'icd10', icd10_code, 'description', description))
-                   FROM {C}.clinical.condition WHERE patient_id = p_patient_id AND clinical_status = 'active'),
+                   FROM {C}.clinical.condition WHERE patient_id = p.patient_id AND clinical_status = 'active'),
     'latest_labs', (SELECT collect_list(named_struct('source_id', observation_id, 'loinc', loinc_code, 'name', display, 'value', value_numeric, 'unit', unit, 'date', effective_date))
                     FROM (SELECT *, row_number() OVER (PARTITION BY loinc_code ORDER BY effective_date DESC) rn
-                          FROM {C}.clinical.observation WHERE patient_id = p_patient_id) WHERE rn = 1),
+                          FROM {C}.clinical.observation WHERE patient_id = p.patient_id) WHERE rn = 1),
     'procedures', (SELECT collect_list(named_struct('cpt', cpt_code, 'description', description, 'date', performed_date))
-                   FROM {C}.clinical.procedure_history WHERE patient_id = p_patient_id AND performed_date >= current_date() - INTERVAL 365 DAYS),
+                   FROM {C}.clinical.procedure_history WHERE patient_id = p.patient_id AND performed_date >= current_date() - INTERVAL 365 DAYS),
     'notes', (SELECT collect_list(named_struct('source_id', note_id, 'date', note_date, 'type', note_type, 'text', note_text))
-              FROM {C}.clinical.clinical_note WHERE patient_id = p_patient_id AND note_date >= current_date() - INTERVAL 365 DAYS)
-  ))
+              FROM {C}.clinical.clinical_note WHERE patient_id = p.patient_id AND note_date >= current_date() - INTERVAL 365 DAYS)
+  )))
   FROM {C}.clinical.patient p WHERE p.patient_id = p_patient_id
 )
 """)
@@ -73,7 +78,7 @@ spark.sql(f"""
 CREATE OR REPLACE FUNCTION {C}.ai.get_policy_for_cpt(p_cpt STRING COMMENT 'CPT or HCPCS code, e.g. 73721')
 RETURNS STRING
 COMMENT 'Returns the active medical policy for a service code, including criteria text and machine-readable decision logic.'
-RETURN (SELECT to_json(struct(policy_id, cpt_code, service_name, version, policy_text, decision_logic, conditional_criteria, always_human_review))
+RETURN (SELECT first(to_json(struct(policy_id, cpt_code, service_name, version, policy_text, decision_logic, conditional_criteria, always_human_review)))
         FROM {C}.prior_auth.policy WHERE cpt_code = p_cpt)
 """)
 

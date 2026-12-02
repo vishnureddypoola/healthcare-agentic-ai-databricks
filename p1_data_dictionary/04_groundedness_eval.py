@@ -188,6 +188,13 @@ display(pd.crosstab(per_run.human, per_run.judge, rownames=["human"], colnames=[
 for _, r in scored[scored.judge != scored.human].iterrows():
     print(f"\n≠ {r.case} run {r.run}: judge={r.judge} human={r.human}\n   why: {str(r.groundedness_why)[:350]}")
 
+from sklearn.metrics import cohen_kappa_score
+hb, jb = scored.human != "grounded", scored.judge != "grounded"
+print("kappa, grounded vs not:", round(cohen_kappa_score(hb, jb), 3))
+print("weighted kappa, severity:", round(cohen_kappa_score(
+    scored.human, scored.judge, labels=LABELS, weights="linear"), 3))
+display(pd.crosstab(scored.human, scored.judge, margins=True))
+
 # COMMAND ----------
 
 # MAGIC %md

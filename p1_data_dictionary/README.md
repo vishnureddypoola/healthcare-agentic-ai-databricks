@@ -81,8 +81,9 @@ flowchart LR
 - **Correct is not the same as grounded.** An MLflow 3 LLM judge, which compares each answer with the tool results the
   agent actually saw, found that **21%** of answers contained an invented fact. Mostly these were example codes from
   model memory (LOINC 4548-4, RxNorm 1049630, CARC CO-45), and none of them was visible to the 96% keyword score.
-- **Calibrate the judge, too.** Judge v1 had 50% precision. After rubric fixes and throttling, it agreed with my human
-  audit on 92% of runs, and it caught 2 mistakes in *my* audit. Calibration is two-way.
+- **Calibrate the judge, too.** Judge v1 had 50% precision. After rubric fixes and throttling: Cohen's κ 0.75 against
+  my audit (88–92% raw agreement across two judge runs, so the judge itself has variance). It caught 3 mistakes in *my*
+  audit. Severity κ is only 0.47, so the rubric's minor-vs-unsupported boundary still needs work. Calibration is two-way.
 - **Fix the evidence, not the prompt.** A new `get_code_values` tool returns the real codes in a column, so the agent
   cites the catalog instead of its memory: invented facts fell from **21% to 4%**. The remaining case is an "e.g."
   example the agent volunteers without calling the tool, and that's the next fix.

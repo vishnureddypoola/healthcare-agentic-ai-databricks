@@ -30,7 +30,7 @@ Pipeline: LLM drafts column docs → rule-vs-LLM PHI cross-check → human stewa
   **wrong-but-confident table**. Both happened when the agent stopped after 2 calls.
 - Keyword checks cannot see invented facts. See **2b. Groundedness** for the LLM-judge results.
 - 24/24 is evidence, not proof: baseline failure rate was ~1 in 24; more runs are needed for a statistical claim.
-- Latency tail (p95 27-62 s) is attributed to shared pay-per-token endpoint load, not agent logic.
+- Latency tail (p95 27–62 s) is attributed to shared pay-per-token endpoint load, not agent logic.
 
 ## 2b. Groundedness (measured: MLflow 3 LLM judge, calibrated against a human audit)
 
@@ -49,9 +49,11 @@ with 3 labels: grounded / minor_embellishment / unsupported_fact.
   cites the data. The judge-rated `unsupported_fact` rate fell from 37.5% to 21%; after the audit, real serious
   errors fell from 21% to 4%.
 - **Judge calibration (two-way):** judge v1 had 50% precision; v2 (rubric fixes + throttled calls, after 10/24 empty
-  verdicts at default parallelism) reached **92% grounded-vs-not agreement** with the human audit (75% on exact severity).
-  The judge also caught 2 errors in the human audit. Known judge blind spots: meaning-stretching, and identifier vs
-  sensitivity. It is also stricter than a human on refusals.
+  verdicts at default parallelism) reached **88–92% grounded-vs-not agreement across two judge runs (Cohen's κ 0.75)**;
+  linear-weighted severity κ 0.47 (the minor-vs-unsupported boundary is the weak spot). The judge also caught 3 errors in
+  the human audit (the third: an answer that reported a lab value's PHI *identifier* "NONE" as if it meant "not
+  sensitive"). Known judge weak spots: meaning-stretching, misreading answer tables, and
+  inconsistency on identifier vs sensitivity (caught it in one run, missed it in others). It is also stricter than a human on refusals.
 - **Remaining gap:** the agent calls `get_code_values` when asked for a code, but not when it volunteers an "e.g."
   example (3/24 runs used it). Next fix: put a few real example codes in `describe_table` output.
 - Caveats: 24 runs per round; GPT-OSS judging GPT-OSS (self-preference risk); the round-4 human audit focused on code claims.
