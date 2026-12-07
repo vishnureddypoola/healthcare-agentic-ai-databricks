@@ -22,6 +22,7 @@ WAREHOUSE_ID = os.environ["DATABRICKS_WAREHOUSE_ID"]
 AGENT_DECISIONS = {"APPROVED_AUTO", "PENDING_CLINICAL_REVIEW"}
 REVIEWER_DECISIONS = {"APPROVED_REVIEWER", "DENIED_REVIEWER", "RFI_SENT"}
 ID_RE = re.compile(r"^PA-\d{9}$")
+CONTEXT_FN = os.getenv("PA_CONTEXT_FN", "get_pa_context")   # robustness test switches to get_pa_context_para
 
 w = WorkspaceClient()
 mcp = FastMCP("hc-prior-auth", host="0.0.0.0", port=int(os.getenv("DATABRICKS_APP_PORT", "8000")), stateless_http=True)
@@ -66,7 +67,7 @@ def get_clinical_context(request_id: str) -> dict:
     """Minimum-necessary clinical context for a request, as of its submission date: dated documents and structured
     evidence (labs, diagnoses, procedures), each with a source_id. Later documents are held back and counted."""
     _check_id(request_id)
-    return _uc_json("get_pa_context", request_id) or {"error": "not found"}
+    return _uc_json(CONTEXT_FN, request_id) or {"error": "not found"}
 
 
 @mcp.tool()

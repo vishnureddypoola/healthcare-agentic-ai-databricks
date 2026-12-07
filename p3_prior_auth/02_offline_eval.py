@@ -37,9 +37,12 @@ dbutils.widgets.dropdown("mode", "smoke", ["smoke", "full"])
 dbutils.widgets.text("run_label", "run1")
 dbutils.widgets.text("workers", "3")   # 4 hit 429 rate limits on pay-per-token GPT-OSS
 dbutils.widgets.text("warehouse_id", "815f20eca2cdb0db")
+dbutils.widgets.dropdown("context_fn", "get_pa_context", ["get_pa_context", "get_pa_context_para"])  # para = robustness test
 MODE, LABEL, WORKERS = dbutils.widgets.get("mode"), dbutils.widgets.get("run_label"), int(dbutils.widgets.get("workers"))
 os.environ["DATABRICKS_WAREHOUSE_ID"] = dbutils.widgets.get("warehouse_id")
 os.environ["CATALOG"] = CATALOG
+CONTEXT_FN = dbutils.widgets.get("context_fn")
+os.environ["PA_CONTEXT_FN"] = CONTEXT_FN   # read by the server module at import
 
 mlflow.set_experiment(f"{EXPERIMENT_ROOT}/p3-prior-auth")
 mlflow.langchain.autolog()   # one trace per case, with every LLM call and tool span
@@ -52,7 +55,7 @@ def call_tool(name, args):
 
 graph = G.build_graph(call_tool, LLM_ENDPOINT, draft=False, persist=False)
 PA = f"{CATALOG}.{SCHEMA_PA}"
-print("model:", LLM_ENDPOINT, "| mode:", MODE, "| workers:", WORKERS)
+print("model:", LLM_ENDPOINT, "| mode:", MODE, "| label:", LABEL, "| workers:", WORKERS, "| context:", pa_tools.CONTEXT_FN)
 
 # COMMAND ----------
 
@@ -134,20 +137,22 @@ missed = auto[auto.decision != "APPROVED_AUTO"]
 if len(missed):
     display(missed[["request_id", "scenario", "reasons"]])
 # Criterion errors: what was wrong and who decided it
-if len(cdf):
+if len(cdf) and (~cdf.correct).any():
     display(cdf[~cdf.correct][["request_id", "scenario", "criterion_id", "decided_by", "llm_raw", "final", "expected", "downgrade"]])
+else:
+    print("No criterion errors")
 
 # COMMAND ----------
 
 with mlflow.start_run(run_name=f"p3v2_{MODE}_{LABEL}"):
     mlflow.log_params({"mode": MODE, "run_label": LABEL, "model": LLM_ENDPOINT, "policy_version": "2026.4",
-                       "workers": WORKERS, "min_confidence": G.AUTO_APPROVE_MIN_CONFIDENCE})
+                       "workers": WORKERS, "min_confidence": G.AUTO_APPROVE_MIN_CONFIDENCE, "context_fn": CONTEXT_FN})
     mlflow.log_metrics({k: v for k, v in metrics.items() if isinstance(v, (int, float))})
     mlflow.log_table(df.drop(columns=["criteria"]).astype(str), "cases.json")
     if len(cdf):
         mlflow.log_table(cdf.astype(str), "criteria.json")
 
-out = df.drop(columns=["criteria"]).assign(run_label=LABEL, mode=MODE, model=LLM_ENDPOINT,
+out = df.drop(columns=["criteria"]).assign(run_label=LABEL, mode=MODE, model=LLM_ENDPOINT, context_fn=CONTEXT_FN,
                                            reasons=df.reasons.apply(json.dumps), downgrades=df.downgrades.apply(json.dumps),
                                            criteria_json=df.criteria.apply(lambda c: json.dumps(c, default=str)),
                                            run_ts=pd.Timestamp.utcnow())
