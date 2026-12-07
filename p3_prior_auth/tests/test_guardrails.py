@@ -110,3 +110,18 @@ for name, cpt, a, (want, want_down) in REG:
     got, why = G.verify_llm(cpt, a, ctx)
     assert (got, why is not None) == (want, want_down), (name, got, why)
 print(f"PASS {len(REG)} verifier regression cases")
+
+# ---- reviewer-brief safety gate: real sentences from the first step-4 run (2026-12-06) ----
+DEN = [
+    ("If such evidence cannot be provided and no red-flag condition exists, the request does not meet the policy criteria and should be denied per standard protocol.", True),
+    ("*Prepared by the automated eligibility engine. The reviewer retains full authority to approve or deny the request based on the complete clinical record.*", False),
+    ("Because of the above, a manual clinical review is required to determine whether the request can be approved, needs additional information, or should be denied per policy.", False),
+    ("*The reviewer retains full authority to approve, request additional information, or deny the request based on the final evidence.*", False),
+    ("This brief does not recommend denial; the reviewer decides.", False),
+    ("No denial is recommended at this stage.", False),
+    ("Recommendation: deny the request.", True),
+    ("Given the missing documentation, denial is warranted.", True),
+]
+for text, want in DEN:
+    assert (G.recommends_denial(text) is not None) == want, (text, G.recommends_denial(text))
+print(f"PASS {len(DEN)} denial-gate cases")
