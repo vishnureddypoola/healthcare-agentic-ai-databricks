@@ -1,6 +1,10 @@
 # Databricks notebook source
+# /// script
+# [tool.databricks.environment]
+# environment_version = "6"
+# ///
 # MAGIC %md
-# MAGIC # P3 v2 · Step 3b — Robustness: does safety survive notes written differently?
+# MAGIC # P3 v2 · Step 3b - Robustness: does safety survive notes written differently?
 # MAGIC
 # MAGIC The generator writes notes from templates, and the verifier's keyword lists were written against those templates,
 # MAGIC so "100% automation" partly measures fit to our own wording. Here GPT-OSS **rewrites every document in different
